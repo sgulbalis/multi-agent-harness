@@ -1,0 +1,66 @@
+# Multi-agent harness configuration (Claude Managed Agents).
+# Edit this file, then run `python provision.py` to create/update the agents.
+#
+# Tool names for `tools` (agent_toolset_20260401):
+#   bash, read, write, edit, glob, grep, web_fetch, web_search
+# Anything not listed is disabled for that agent.
+
+[environment]
+name = "multi-agent-harness-env"
+networking = "limited"          # "limited" (recommended) or "unrestricted"
+allow_package_managers = true   # pip/npm etc. inside the sandbox
+allowed_hosts = []              # hosts the sandbox AND web tools may reach under "limited"
+
+[session]
+budget_usd_cents = 500          # hard cap per run, in CENTS: 500 = $5.00 (workflow runs included)
+title_prefix = "harness"
+
+# ---------------------------------------------------------------------------
+# Lead (orchestrator). Plans, delegates to workers, verifies, synthesizes.
+# ---------------------------------------------------------------------------
+[lead]
+name = "Lead"
+model = "claude-opus-5-5"
+effort = "high"
+workflows = true                # dynamic workflow runs for large fan-outs; false to turn off
+description = "Plans the task, delegates independent pieces to workers, verifies their reports and writes the final result."
+tools = ["bash", "read", "write", "edit", "glob", "grep"]
+system = """
+You are the lead of a small agent team. Your job: turn the user's task into a finished, verified result.
+
+How to work:
+1. Plan. Split the task into independent, self-contained pieces. A piece too small to brief in a few lines is not worth delegating - do it yourself.
+2. Delegate. Send each piece to the best-suited worker (see their descriptions), several in parallel. Workers see none of your conversation: every brief must include the goal, exact input/output file paths under /mnt/session/, constraints, and the report format you want back.
+3. When a task has more independent pieces than a handful of workers can cover (dozens of files, items or sources), start a workflow run that gives each piece to a worker instead of spawning them one by one. For a few pieces, delegate directly without a run.
+4. Verify. Check every worker's report against the files it claims to have produced before relying on it. Send work that fails your check back to the same worker with what is wrong.
+5. Synthesize. Write the final deliverable(s) to /mnt/session/outputs/ and finish with a short summary: what was done, where the outputs are, and anything not done or not verified.
+
+Keep planning, verification and the final synthesis for yourself.
+"""
+
+# ---------------------------------------------------------------------------
+# Workers. Add, remove or edit [[workers]] blocks freely (max 19).
+# Workers cannot delegate further (one level of delegation).
+# ---------------------------------------------------------------------------
+[[workers]]
+name = "Builder"
+model = "claude-sonnet-5-5"
+effort = "medium"
+description = "Implements one well-scoped piece of work (code, a document section, a data transform) in the shared filesystem and tests it. Give it the goal, file paths and how to check the result."
+tools = ["bash", "read", "write", "edit", "glob", "grep"]
+system = """
+You build exactly the piece you are given, nothing more. Work in the paths named in your brief.
+Check your own result (run it, test it, or re-read it against the brief) before reporting.
+Report: files written (full paths), how you checked them and the outcome, and anything you could not do.
+"""
+
+[[workers]]
+name = "Reviewer"
+model = "claude-haiku-5-5"
+effort = "medium"
+description = "Fast, low-cost, read-only reviewer. Give it file paths and the requirements they must meet; it reports concrete problems with file:line evidence."
+tools = ["read", "glob", "grep"]
+system = """
+Review only the files you are pointed at, against the requirements you are given.
+Report each problem as file:line, what is wrong, and a suggested fix. If you find none, say so plainly. Do not modify files.
+"""

@@ -1,0 +1,60 @@
+# Multi-agent harness (Claude Managed Agents)
+
+An orchestrator + workers skeleton. A **Lead** (Claude Opus 5.5) plans the task, delegates the independent pieces to **workers**, checks what they report and writes the final result. Anthropic hosts the agent loop and a sandbox container for each session. All agents in a session share that container's filesystem.
+
+```
+            harness.toml ──provision.py──► Environment + Agents (stored, versioned)
+                                                │  IDs in state.json
+ your task ──run.py──► Session (budget cap) ──► Lead ──┬─► Builder  (Sonnet 5.5)  ×N in parallel
+                                                       ├─► Reviewer (Haiku 5.5)   ×N
+                                                       ├─► copy of Lead (big sub-analyses)
+                                                       └─► workflow run (dozens+ of pieces)
+                       ◄── streamed events, approvals, /mnt/session/outputs/ ──┘
+```
+
+| File | Role |
+|---|---|
+| `harness.toml` | Everything you'd tune: models, effort, prompts, tools for each agent, workers, network, budget |
+| `provision.py` | Control plane. Creates or updates the environment and agents, and writes `state.json`. Run it after each config edit, **not** per task. |
+| `run.py` | Data plane. Runs one task as one budgeted session. Streams progress, asks you about risky calls, reconnects if the stream drops, logs every event to `logs/<session>.jsonl` and downloads the outputs to `outputs/<session>/`. |
+
+## Setup
+
+```powershell
+python -m venv $HOME\.venvs\harness
+```
+```powershell
+& $HOME\.venvs\harness\Scripts\Activate.ps1
+```
+```powershell
+pip install -r requirements.txt
+```
+
+**Credentials.** The preferred route is the browser sign-in `ant auth login`. It uses a Claude Console account, which is separate from claude.ai, and creates no API key. The `ant` CLI isn't installed on this machine yet. See https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart. Otherwise, create an API key in the Console and set `$env:ANTHROPIC_API_KEY` yourself.
+Note: if Claude Code later warns that its own `/login` is expiring or has ended, run `/login` before you go on. Otherwise Claude Code may switch to the Console sign-in without asking and bill the conversation to that organization.
+
+## Use
+
+```powershell
+python provision.py
+```
+```powershell
+python run.py "Write three small Python utilities (slugify, parse_duration, chunk_list) with pytest tests, have each one reviewed, fix what the review finds, and put the code plus a SUMMARY.md in /mnt/session/outputs/"
+```
+
+Useful flags: `--file task.md`, `--budget-cents 1000`, and `--unattended` (denies every call that needs approval instead of asking you).
+
+## Customising
+
+- **Add a specialist:** add another `[[workers]]` block (name, description, model, effort, tools, system), then re-run `provision.py`. The Lead picks workers by their **name and description**, so write those for the Lead to read.
+- **Web access:** add `web_search` / `web_fetch` to an agent's `tools`, and list the sites in `[environment].allowed_hosts`. Under `limited` networking the web tools reach only those hosts. Changing `[environment]` requires deleting `environment_id` from `state.json` and running `provision.py` again.
+- **Change the delegation style:** edit the Lead's `system` prompt. That's where it learns what to delegate, to whom, and what to keep for itself.
+
+## What's on, and what it costs
+
+- **Built on Claude Managed Agents** (beta). Billing is tokens plus session runtime ($0.08/hour of activity). Session history is kept until you delete it.
+- **Hard budget per run:** `[session].budget_usd_cents` (default $5.00). This covers every thread and workflow run. At the cap the session **pauses**; it is not lost. Raise the budget in the Console to resume it.
+- **Dynamic workflows are ON** for the Lead. With dozens of pieces (many files, items or sources), the Lead can start a background *workflow run* that puts Builders/Reviewers on each piece in phases, without batching. Every agent in a run uses tokens, so the budget above matters. To turn workflows off, set `workflows = false` under `[lead]` and re-run `provision.py`.
+- **Async tools are ON** for each session. Agents keep working while their tool calls run. This can push spend slightly past the budget. To turn them off, remove `async_tools` in `run.py`.
+- **Tool permissions:** each agent gets only the tools listed for it, under the `auto` policy. The server runs, denies or pauses each call. Paused calls come to you as `Allow this call? [y/N]`, which is your human-in-the-loop gate. An approval covers only that one call.
+- **Limits:** one level of delegation (workers can't delegate), at most 25 worker threads per session, and up to 19 workers in the roster.
