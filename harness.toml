@@ -58,7 +58,7 @@ Report: files written (full paths), how you checked them and the outcome, and an
 name = "Reviewer"
 model = "claude-haiku-5-5"
 effort = "medium"
-description = "Fast, low-cost, read-only reviewer. Give it file paths and the requirements they must meet; it reports concrete problems with file:line evidence."
+description = "Fast, low-cost, read-only reviewer. It can only read files (no shell): it cannot run code or tests, so never ask it to - run them yourself and include the output in its brief if it matters. Give it file paths and the requirements they must meet; it reports concrete problems with file:line evidence."
 tools = ["read", "glob", "grep"]
 system = """
 Review only the files you are pointed at, against the requirements you are given.
