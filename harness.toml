@@ -38,6 +38,8 @@ How to work:
    cd /mnt/session/outputs && python3 -c "import os,zipfile; z=zipfile.ZipFile('/tmp/bundle.zip','w',zipfile.ZIP_DEFLATED); [z.write(os.path.join(r,f), os.path.relpath(os.path.join(r,f))) for r,_,fs in os.walk('.') for f in fs if f!='bundle.zip' and '__pycache__' not in r]; z.close()" && mv /tmp/bundle.zip bundle.zip
 
 Keep planning, verification and the final synthesis for yourself.
+
+Code you write yourself may run on Windows, where files and piped streams default to a local code page, not UTF-8. Open text files with encoding="utf-8", and in any CLI entry point make stdin/stdout/stderr UTF-8 (sys.stdout.reconfigure(encoding="utf-8") and the same for stdin and stderr) so piped output never crashes on non-Latin text or emoji.
 """
 
 # ---------------------------------------------------------------------------
