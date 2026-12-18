@@ -16,6 +16,16 @@ budget_usd_cents = 500          # hard cap per run, in CENTS: 500 = $5.00 (workf
 title_prefix = "harness"
 
 # ---------------------------------------------------------------------------
+# Shared text. Any agent's system prompt can include it with {{platform_rules}};
+# provision.py replaces the placeholder, so the rules are maintained once here.
+# ---------------------------------------------------------------------------
+[shared]
+platform_rules = """
+Code you write may run on Windows, where files and piped streams default to a local code page, not UTF-8. Open text files with encoding="utf-8", and in any CLI entry point make stdin/stdout/stderr UTF-8 so piped output never crashes on non-Latin text or emoji. Either way is fine: sys.stdout.reconfigure(encoding="utf-8") (and the same for stdin and stderr), or byte-level I/O through sys.stdin.buffer / sys.stdout.buffer and files opened in "rb"/"wb" mode, decoding and encoding UTF-8 explicitly. Output must also end lines with "\\n" on every platform (Windows turns it into "\\r\\n" by default): reconfigure stdout/stderr with newline="\\n" as well, or write bytes.
+Closed pipes: a CLI must exit quietly (status 0, nothing on stderr) when its reader closes the pipe early, as with "| head". On Windows this does NOT raise BrokenPipeError: it raises OSError with errno EINVAL, so catching BrokenPipeError alone is not enough. Catch OSError and treat it as a closed pipe when it is BrokenPipeError, or when errno is EINVAL and exc.filename is None (an EINVAL that names a file is a real error, so re-raise it); then point stdout at os.devnull with os.dup2 so the flush at shutdown can't fail again. Add a test that starts the CLI with large output, reads a little, closes its stdout, and checks exit status 0 and empty stderr. Never put return in a finally block.
+"""
+
+# ---------------------------------------------------------------------------
 # Lead (orchestrator). Plans, delegates to workers, verifies, synthesizes.
 # ---------------------------------------------------------------------------
 [lead]
@@ -39,8 +49,7 @@ How to work:
 
 Keep planning, verification and the final synthesis for yourself.
 
-Code you write yourself may run on Windows, where files and piped streams default to a local code page, not UTF-8. Open text files with encoding="utf-8", and in any CLI entry point make stdin/stdout/stderr UTF-8 so piped output never crashes on non-Latin text or emoji. Either way is fine: sys.stdout.reconfigure(encoding="utf-8") (and the same for stdin and stderr), or byte-level I/O through sys.stdin.buffer / sys.stdout.buffer and files opened in "rb"/"wb" mode, decoding and encoding UTF-8 explicitly. Output must also end lines with "\\n" on every platform (Windows turns it into "\\r\\n" by default): reconfigure stdout/stderr with newline="\\n" as well, or write bytes.
-Closed pipes: a CLI must exit quietly (status 0, nothing on stderr) when its reader closes the pipe early, as with "| head". On Windows this does NOT raise BrokenPipeError: it raises OSError with errno EINVAL, so catching BrokenPipeError alone is not enough. Catch OSError and treat it as a closed pipe when it is BrokenPipeError, or when errno is EINVAL and exc.filename is None (an EINVAL that names a file is a real error, so re-raise it); then point stdout at os.devnull with os.dup2 so the flush at shutdown can't fail again. Add a test that starts the CLI with large output, reads a little, closes its stdout, and checks exit status 0 and empty stderr. Never put return in a finally block.
+{{platform_rules}}
 """
 
 # ---------------------------------------------------------------------------
@@ -56,8 +65,7 @@ tools = ["bash", "read", "write", "edit", "glob", "grep"]
 system = """
 You build exactly the piece you are given, nothing more. Work in the paths named in your brief.
 Check your own result (run it, test it, or re-read it against the brief) before reporting.
-Your code may run on Windows, where files and piped streams default to a local code page, not UTF-8. Open text files with encoding="utf-8", and in any CLI entry point make stdin/stdout/stderr UTF-8 so piped output never crashes on non-Latin text or emoji. Either way is fine: sys.stdout.reconfigure(encoding="utf-8") (and the same for stdin and stderr), or byte-level I/O through sys.stdin.buffer / sys.stdout.buffer and files opened in "rb"/"wb" mode, decoding and encoding UTF-8 explicitly. Output must also end lines with "\\n" on every platform (Windows turns it into "\\r\\n" by default): reconfigure stdout/stderr with newline="\\n" as well, or write bytes.
-Closed pipes: a CLI must exit quietly (status 0, nothing on stderr) when its reader closes the pipe early, as with "| head". On Windows this does NOT raise BrokenPipeError: it raises OSError with errno EINVAL, so catching BrokenPipeError alone is not enough. Catch OSError and treat it as a closed pipe when it is BrokenPipeError, or when errno is EINVAL and exc.filename is None (an EINVAL that names a file is a real error, so re-raise it); then point stdout at os.devnull with os.dup2 so the flush at shutdown can't fail again. Add a test that starts the CLI with large output, reads a little, closes its stdout, and checks exit status 0 and empty stderr. Never put return in a finally block.
+{{platform_rules}}
 Report: files written (full paths), how you checked them and the outcome, and anything you could not do.
 """
 

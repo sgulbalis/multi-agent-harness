@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 import tomllib
 from pathlib import Path
@@ -44,18 +45,28 @@ def toolset(enabled: list[str]) -> list[dict]:
     }]
 
 
-def agent_payload(spec: dict) -> dict:
+def fill_shared(text: str, shared: dict) -> str:
+    """Replace each {{key}} with [shared].key, so shared rules are written once in harness.toml."""
+    for key, value in shared.items():
+        text = text.replace("{{" + key + "}}", value.strip())
+    leftover = re.findall(r"\{\{(\w+)\}\}", text)
+    if leftover:
+        sys.exit(f"Placeholder(s) with no [shared] entry in harness.toml: {sorted(set(leftover))}")
+    return text
+
+
+def agent_payload(spec: dict, shared: dict) -> dict:
     return {
         "name": spec["name"],
         "description": spec["description"].strip(),
         "model": {"id": spec["model"], "effort": spec.get("effort", "high")},
-        "system": spec["system"].strip(),
+        "system": fill_shared(spec["system"].strip(), shared),
         "tools": toolset(spec.get("tools", [])),
     }
 
 
-def lead_payload(spec: dict, worker_ids: list[str]) -> dict:
-    payload = agent_payload(spec)
+def lead_payload(spec: dict, shared: dict, worker_ids: list[str]) -> dict:
+    payload = agent_payload(spec, shared)
     workflows = (
         {"type": "enabled", "predefined_agents": worker_ids, "inline_agents": {"type": "disabled"}}
         if spec.get("workflows", True)
@@ -96,7 +107,7 @@ def main() -> None:
     args = parser.parse_args()
 
     cfg = tomllib.loads(CONFIG.read_text(encoding="utf-8"))
-    workers, lead = cfg.get("workers", []), cfg["lead"]
+    workers, lead, shared = cfg.get("workers", []), cfg["lead"], cfg.get("shared", {})
     names = [w["name"] for w in workers] + [lead["name"]]
     if len(names) != len(set(names)) or "self" in names:
         sys.exit("Agent names must be unique and must not be 'self'.")
@@ -105,8 +116,8 @@ def main() -> None:
 
     if args.dry_run:
         for w in workers:
-            print(json.dumps(agent_payload(w), indent=2))
-        print(json.dumps(lead_payload(lead, [f"<id of {w['name']}>" for w in workers]), indent=2))
+            print(json.dumps(agent_payload(w, shared), indent=2))
+        print(json.dumps(lead_payload(lead, shared, [f"<id of {w['name']}>" for w in workers]), indent=2))
         return
 
     client = anthropic.Anthropic()
@@ -131,9 +142,9 @@ def main() -> None:
               "  (delete environment_id from state.json to recreate after editing [environment])")
 
     # Workers first: the lead's roster references their IDs.
-    worker_ids = [upsert_agent(client, state, agent_payload(w)) for w in workers]
+    worker_ids = [upsert_agent(client, state, agent_payload(w, shared)) for w in workers]
     state["lead"] = lead["name"]
-    upsert_agent(client, state, lead_payload(lead, worker_ids))
+    upsert_agent(client, state, lead_payload(lead, shared, worker_ids))
 
     # Drop agents removed from the config from state (they stay in your org, unused).
     for stale in set(state["agents"]) - set(names):

@@ -51,6 +51,7 @@ Useful flags: `--file task.md`, `--budget-cents 1000`, and `--unattended` (denie
 - **Add a specialist:** add another `[[workers]]` block (name, description, model, effort, tools, system), then re-run `provision.py`. The Lead picks workers by their **name and description**, so write those for the Lead to read.
 - **Web access:** add `web_search` / `web_fetch` to an agent's `tools`, and list the sites in `[environment].allowed_hosts`. Under `limited` networking the web tools reach only those hosts. Changing `[environment]` requires deleting `environment_id` from `state.json` and running `provision.py` again.
 - **Change the delegation style:** edit the Lead's `system` prompt. That's where it learns what to delegate, to whom, and what to keep for itself.
+- **Shared rules:** text that several agents need (today, the Windows rules for UTF-8, `\n` line endings and closed pipes) lives once in `[shared]`. Any `system` prompt includes it with a placeholder like `{{platform_rules}}`, which `provision.py` fills in. An unknown placeholder stops provisioning with an error.
 
 ## What's on, and what it costs
 
