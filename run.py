@@ -24,7 +24,9 @@ import anthropic
 HERE = Path(__file__).parent
 STATE = HERE / "state.json"
 CONFIG = HERE / "harness.toml"
-TOOL_USE_EVENTS = {"agent.tool_use", "agent.mcp_tool_use", "agent.custom_tool_use"}
+# Measured: the Lead's first turn (planning on Opus) cost $0.33 on its own, and a cap never stops a running request.
+MIN_SENSIBLE_BUDGET_CENTS = 50
+TOOL_USE_EVENTS ={"agent.tool_use", "agent.mcp_tool_use", "agent.custom_tool_use"}
 CONSOLE = "https://platform.claude.com/workspaces/default/agents/sessions/{}"  # swap 'default' for your workspace ID if needed
 
 
@@ -215,6 +217,10 @@ def main() -> None:
     state = json.loads(STATE.read_text())
     cfg = tomllib.loads(CONFIG.read_text(encoding="utf-8"))["session"]
     budget = args.budget_cents or cfg["budget_usd_cents"]
+    if budget < MIN_SENSIBLE_BUDGET_CENTS:
+        print(f"Warning: a ${budget / 100:.2f} budget can be overshot. The cap is checked before each model "
+              f"request, and the request that crosses it always finishes: the Lead's first turn alone "
+              f"costs about $0.30-0.40. Use at least {MIN_SENSIBLE_BUDGET_CENTS} cents for real work.\n")
     lead = state["agents"][state["lead"]]
 
     client = anthropic.Anthropic()

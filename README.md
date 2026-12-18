@@ -56,7 +56,7 @@ Useful flags: `--file task.md`, `--budget-cents 1000`, and `--unattended` (denie
 ## What's on, and what it costs
 
 - **Built on Claude Managed Agents** (beta). Billing is tokens plus session runtime ($0.08/hour of activity). Session history is kept until you delete it.
-- **Hard budget per run:** `[session].budget_usd_cents` (default $5.00). This covers every thread and workflow run. At the cap the session **pauses**; it is not lost. Raise the budget in the Console to resume it.
+- **Hard budget per run:** `[session].budget_usd_cents` (default $5.00). This covers every thread and workflow run. At the cap the session **pauses**; it is not lost. Raise the budget in the Console to resume it. The cap is checked before each model request, and the request that crosses it always finishes, so a run can go past the cap: a test with a $0.10 cap ended at $0.33 after the Lead's first turn. `run.py` warns below 50 cents.
 - **Dynamic workflows are ON** for the Lead. With dozens of pieces (many files, items or sources), the Lead can start a background *workflow run* that puts Builders/Reviewers on each piece in phases, without batching. Every agent in a run uses tokens, so the budget above matters. To turn workflows off, set `workflows = false` under `[lead]` and re-run `provision.py`.
 - **Async tools are ON** for each session. Agents keep working while their tool calls run. This can push spend slightly past the budget. To turn them off, remove `async_tools` in `run.py`.
 - **Tool permissions:** each agent gets only the tools listed for it, under the `auto` policy. The server runs, denies or pauses each call. Paused calls come to you as `Allow this call? [y/N]`, which is your human-in-the-loop gate. An approval covers only that one call.
