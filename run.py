@@ -167,8 +167,9 @@ def download_outputs(client: anthropic.Anthropic, session_id: str) -> list[Path]
     Lead left a bundle.zip, only that is fetched and unpacked; otherwise files land flat."""
     out_dir = HERE / "outputs" / session_id
     for attempt in range(3):  # outputs are indexed a few seconds after idle
+        # Iterate the page itself, not .data: the SDK then fetches every page (20 files each).
         files = client.beta.files.list(scope_id=session_id, betas=["managed-agents-2026-04-01"])
-        downloadable = [f for f in files.data if f.downloadable]
+        downloadable = [f for f in files if f.downloadable]
         if downloadable:
             break
         time.sleep(2 + attempt * 2)
