@@ -16,6 +16,7 @@ import json
 import sys
 import time
 import tomllib
+import zipfile
 from pathlib import Path
 
 import anthropic
@@ -142,20 +143,57 @@ class Runner:
             time.sleep(1)
 
 
-def download_outputs(client: anthropic.Anthropic, session_id: str) -> list[Path]:
-    out_dir = HERE / "outputs" / session_id
+def unpack_bundle(bundle: Path, out_dir: Path) -> list[Path]:
+    """Extract bundle.zip with its folders, refusing any entry that would land outside out_dir."""
+    root = out_dir.resolve()
     saved: list[Path] = []
+    with zipfile.ZipFile(bundle) as zf:
+        for info in zf.infolist():
+            if info.is_dir():
+                continue
+            target = (out_dir / info.filename).resolve()
+            if not target.is_relative_to(root):
+                print(f"  ! skipped unsafe path in bundle: {info.filename}")
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(zf.read(info))
+            saved.append(out_dir / info.filename)  # unresolved, so run.py can print it relative to HERE
+    bundle.unlink()
+    return saved
+
+
+def download_outputs(client: anthropic.Anthropic, session_id: str) -> list[Path]:
+    """Download /mnt/session/outputs/. The API returns bare file names (no folders), so when the
+    Lead left a bundle.zip, only that is fetched and unpacked; otherwise files land flat."""
+    out_dir = HERE / "outputs" / session_id
     for attempt in range(3):  # outputs are indexed a few seconds after idle
         files = client.beta.files.list(scope_id=session_id, betas=["managed-agents-2026-04-01"])
         downloadable = [f for f in files.data if f.downloadable]
         if downloadable:
-            out_dir.mkdir(parents=True, exist_ok=True)
-            for f in downloadable:
-                target = out_dir / Path(f.filename).name
-                client.beta.files.download(f.id).write_to_file(target)
-                saved.append(target)
             break
         time.sleep(2 + attempt * 2)
+    else:
+        return []
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    bundle = next((f for f in downloadable if f.filename == "bundle.zip"), None)
+    if bundle is not None:
+        path = out_dir / "bundle.zip"
+        client.beta.files.download(bundle.id).write_to_file(path)
+        return unpack_bundle(path, out_dir)
+
+    print("  (no bundle.zip: folder structure is lost, files are saved flat)")
+    saved: list[Path] = []
+    for f in downloadable:
+        name = Path(f.filename).name
+        target, n = out_dir / name, 2
+        while target in saved:  # same name from different folders: keep both
+            target = out_dir / f"{Path(name).stem}~{n}{Path(name).suffix}"
+            n += 1
+        if target.name != name:
+            print(f"  ! name clash: second '{name}' saved as {target.name}")
+        client.beta.files.download(f.id).write_to_file(target)
+        saved.append(target)
     return saved
 
 

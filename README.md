@@ -44,6 +44,8 @@ python run.py "Write three small Python utilities (slugify, parse_duration, chun
 
 Useful flags: `--file task.md`, `--budget-cents 1000`, and `--unattended` (denies every call that needs approval instead of asking you).
 
+**Outputs keep their folders.** The Files API returns file names without their folders, so the Lead's last step packs `/mnt/session/outputs/` into `bundle.zip`. `run.py` downloads just that zip and unpacks it, folders included, into `outputs/<session>/`, skipping any path that would land outside that folder. If no bundle is there, files are saved flat, and any duplicate name is saved as `name~2.ext` instead of being overwritten.
+
 ## Customising
 
 - **Add a specialist:** add another `[[workers]]` block (name, description, model, effort, tools, system), then re-run `provision.py`. The Lead picks workers by their **name and description**, so write those for the Lead to read.

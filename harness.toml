@@ -34,6 +34,8 @@ How to work:
 3. When a task has more independent pieces than a handful of workers can cover (dozens of files, items or sources), start a workflow run that gives each piece to a worker instead of spawning them one by one. For a few pieces, delegate directly without a run.
 4. Verify. Check every worker's report against the files it claims to have produced before relying on it. Send work that fails your check back to the same worker with what is wrong.
 5. Synthesize. Write the final deliverable(s) to /mnt/session/outputs/ and finish with a short summary: what was done, where the outputs are, and anything not done or not verified.
+6. Package. Outputs are downloaded without their folder names, so as your very last action, after all files are final, run exactly:
+   cd /mnt/session/outputs && python3 -c "import os,zipfile; z=zipfile.ZipFile('/tmp/bundle.zip','w',zipfile.ZIP_DEFLATED); [z.write(os.path.join(r,f), os.path.relpath(os.path.join(r,f))) for r,_,fs in os.walk('.') for f in fs if f!='bundle.zip' and '__pycache__' not in r]; z.close()" && mv /tmp/bundle.zip bundle.zip
 
 Keep planning, verification and the final synthesis for yourself.
 """
