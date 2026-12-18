@@ -30,6 +30,7 @@ CONFIG = HERE / "harness.toml"
 # Measured: the Lead's first turn (planning on Opus) cost $0.33 on its own, and a cap never stops a running request.
 MIN_SENSIBLE_BUDGET_CENTS = 50
 LOCAL_TEST_TIMEOUT = 600  # seconds per test suite
+MAX_FEEDBACK_CHARS = 6000  # per failing suite, sent back to the Lead in a fix round
 TOOL_USE_EVENTS ={"agent.tool_use", "agent.mcp_tool_use", "agent.custom_tool_use"}
 CONSOLE = "https://platform.claude.com/workspaces/default/agents/sessions/{}"  # swap 'default' for your workspace ID if needed
 
@@ -168,23 +169,35 @@ def unpack_bundle(bundle: Path, out_dir: Path) -> list[Path]:
     return saved
 
 
-def download_outputs(client: anthropic.Anthropic, session_id: str) -> list[Path]:
+def bundle_key(f) -> tuple[str, str]:
+    return f.id, str(getattr(f, "created_at", ""))
+
+
+def download_outputs(client: anthropic.Anthropic, session_id: str,
+                     out_dir: Path | None = None, seen: set | None = None) -> list[Path]:
     """Download /mnt/session/outputs/. The API returns bare file names (no folders), so when the
-    Lead left a bundle.zip, only that is fetched and unpacked; otherwise files land flat."""
-    out_dir = HERE / "outputs" / session_id
+    Lead left a bundle.zip, only that is fetched and unpacked; otherwise files land flat.
+    `seen` holds the bundles already downloaded: a fix round waits for a new one."""
+    out_dir = out_dir or HERE / "outputs" / session_id
+    seen = set() if seen is None else seen
     for attempt in range(3):  # outputs are indexed a few seconds after idle
         # Iterate the page itself, not .data: the SDK then fetches every page (20 files each).
         files = client.beta.files.list(scope_id=session_id, betas=["managed-agents-2026-04-01"])
         downloadable = [f for f in files if f.downloadable]
-        if downloadable:
+        bundles = sorted((f for f in downloadable if f.filename == "bundle.zip"),
+                         key=lambda f: str(getattr(f, "created_at", "")))
+        if downloadable and (not seen or any(bundle_key(b) not in seen for b in bundles)):
             break
         time.sleep(2 + attempt * 2)
     else:
-        return []
+        if not downloadable:
+            return []
+        print("  (no new bundle.zip appeared; using the latest one)")
 
     out_dir.mkdir(parents=True, exist_ok=True)
-    bundle = next((f for f in downloadable if f.filename == "bundle.zip"), None)
+    bundle = bundles[-1] if bundles else None  # newest
     if bundle is not None:
+        seen.add(bundle_key(bundle))
         path = out_dir / "bundle.zip"
         client.beta.files.download(bundle.id).write_to_file(path)
         return unpack_bundle(path, out_dir)
@@ -241,8 +254,42 @@ def run_local_tests(out_dir: Path, session_id: str) -> list[dict]:
             label = root.relative_to(out_dir).as_posix() if root != out_dir else "."
             print(f"  {'ok  ' if ok else 'FAIL'} {label}: {summary}")
             log.write(f"===== {label} =====\n{text}\n")
-            results.append({"root": str(root), "ok": ok, "summary": summary})
+            results.append({"root": str(root), "label": label, "ok": ok, "summary": summary, "output": text})
     print(f"  full output: {log_path.relative_to(HERE)}")
+    return results
+
+
+def fix_message(results: list[dict]) -> str:
+    """The follow-up that sends failing local tests back to the Lead."""
+    parts = [
+        f"I ran the tests on the target machine (Windows 11, Python {sys.version.split()[0]}) and some failed. "
+        "Fix the code or the tests so they pass there and still pass here. Then run the tests again, "
+        "package bundle.zip again as in step 6 of your instructions, and finish with a short report of "
+        "what you changed and why. Output of the failing suites (the end of each, if long):"
+    ]
+    for r in results:
+        if r["ok"]:
+            continue
+        output = r.get("output", "")
+        if len(output) > MAX_FEEDBACK_CHARS:
+            output = "[... start cut ...]\n" + output[-MAX_FEEDBACK_CHARS:]
+        parts.append(f"===== {r['label']} =====\n{output.strip() or r['summary']}")
+    return "\n\n".join(parts)
+
+
+def fix_failures(runner, results: list[dict], rounds: int, retest) -> list[dict]:
+    """While local tests fail, send them back to the Lead in the same session (same budget) and
+    retest the new outputs: retest(n) downloads round n's outputs and returns their results."""
+    for n in range(1, rounds + 1):
+        if all(r["ok"] for r in results):
+            break
+        if runner.outcome != "done":
+            print(f"  (no fix round: the session ended with {runner.outcome})")
+            break
+        print(f"\n--- fix round {n} of {rounds}: sending the failures back to the Lead ---")
+        runner.outcome = None
+        runner.follow({"type": "user.message", "content": [{"type": "text", "text": fix_message(results)}]})
+        results = retest(n)
     return results
 
 
@@ -254,6 +301,8 @@ def main() -> None:
     parser.add_argument("--budget-cents", type=int, help="override [session].budget_usd_cents")
     parser.add_argument("--no-local-tests", action="store_true",
                         help="don't run the downloaded tests on this machine, for this run")
+    parser.add_argument("--fix-rounds", type=int, metavar="N",
+                        help="override [session].fix_rounds: times failing local tests go back to the Lead (0 = never)")
     args = parser.parse_args()
 
     task = args.file.read_text(encoding="utf-8") if args.file else args.task
@@ -292,22 +341,40 @@ def main() -> None:
         print(f"\nStopped watching. The session keeps its state: {CONSOLE.format(session.id)}")
         return
 
-    usage = client.beta.sessions.retrieve(session.id).usage
-    cost = int(usage.list_cost.amount) / 100 if usage and usage.list_cost else 0.0
-    print(f"\n=== {runner.outcome}  |  list cost ${cost:.2f} of ${budget / 100:.2f}  |  log {log_path.relative_to(HERE)}")
-    if runner.outcome == "budget_reached":
-        print("Budget reached: the session is paused, not lost. Raise the budget in the Console"
-              " (or sessions.update) to resume it.")
-    elif runner.outcome == "retries_exhausted":
-        print("The agent gave up after repeated errors. Check the trace link above.")
+    seen_bundles: set = set()
 
-    saved = download_outputs(client, session.id)
-    for path in saved:
-        print(f"  output: {path.relative_to(HERE)}")
-    if not saved:
-        print("  (no files in /mnt/session/outputs/)")
-    elif cfg.get("local_tests", True) and not args.no_local_tests:
-        run_local_tests(HERE / "outputs" / session.id, session.id)
+    def report_and_download(out_dir: Path) -> list[Path]:
+        usage = client.beta.sessions.retrieve(session.id).usage
+        cost = int(usage.list_cost.amount) / 100 if usage and usage.list_cost else 0.0
+        print(f"\n=== {runner.outcome}  |  list cost ${cost:.2f} of ${budget / 100:.2f}"
+              f"  |  log {log_path.relative_to(HERE)}")
+        if runner.outcome == "budget_reached":
+            print("Budget reached: the session is paused, not lost. Raise the budget in the Console"
+                  " (or sessions.update) to resume it.")
+        elif runner.outcome == "retries_exhausted":
+            print("The agent gave up after repeated errors. Check the trace link above.")
+        saved = download_outputs(client, session.id, out_dir, seen_bundles)
+        for path in saved:
+            print(f"  output: {path.relative_to(HERE)}")
+        if not saved:
+            print("  (no files in /mnt/session/outputs/)")
+        return saved
+
+    out_dir = HERE / "outputs" / session.id
+    saved = report_and_download(out_dir)
+    if not saved or not cfg.get("local_tests", True) or args.no_local_tests:
+        return
+    results = run_local_tests(out_dir, session.id)
+
+    def retest(n: int) -> list[dict]:
+        fixed = HERE / "outputs" / f"{session.id}-fix{n}"
+        return run_local_tests(fixed, f"{session.id}-fix{n}") if report_and_download(fixed) else []
+
+    rounds = args.fix_rounds if args.fix_rounds is not None else cfg.get("fix_rounds", 1)
+    try:
+        fix_failures(runner, results, rounds, retest)
+    except KeyboardInterrupt:
+        print(f"\nStopped watching. The session keeps its state: {CONSOLE.format(session.id)}")
 
 
 if __name__ == "__main__":

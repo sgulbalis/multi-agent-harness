@@ -19,6 +19,10 @@ title_prefix = "harness"
 # the sandbox with your user's rights: set false (or pass --no-local-tests) if a task feeds the
 # agents untrusted content such as web pages or other people's files.
 local_tests = true
+# When those local tests fail, send the failures back to the Lead in the same session and test the
+# fixed outputs again (in outputs/<session>-fix<N>/), at most this many times. Rounds share the
+# session budget above. 0 = report the failures and stop. Override with --fix-rounds N.
+fix_rounds = 1
 
 # ---------------------------------------------------------------------------
 # Shared text. Any agent's system prompt can include it with {{platform_rules}};
