@@ -42,7 +42,9 @@ python provision.py
 python run.py "Write three small Python utilities (slugify, parse_duration, chunk_list) with pytest tests, have each one reviewed, fix what the review finds, and put the code plus a SUMMARY.md in /mnt/session/outputs/"
 ```
 
-Useful flags: `--file task.md`, `--budget-cents 1000`, and `--unattended` (denies every call that needs approval instead of asking you).
+Useful flags: `--file task.md`, `--budget-cents 1000`, `--unattended` (denies every call that needs approval instead of asking you), and `--no-local-tests` (see below).
+
+**Local tests after each run.** The agents test in a Linux sandbox, but you run the results on Windows. So after downloading, `run.py` finds every `tests/` folder in the outputs, runs pytest there on this machine, and prints one line per project (`ok` or `FAIL`, with pytest's summary). The full output goes to `logs/<session>-local-tests.txt`. This step needs pytest (`pip install -r requirements-dev.txt`) and leaves no cache folders in the outputs. **It runs agent-written code outside the sandbox, with your user's rights:** for tasks that feed the agents untrusted content (web pages, other people's files), pass `--no-local-tests` or set `local_tests = false` in `harness.toml`.
 
 **Outputs keep their folders.** The Files API returns file names without their folders, so the Lead's last step packs `/mnt/session/outputs/` into `bundle.zip`. `run.py` downloads just that zip and unpacks it, folders included, into `outputs/<session>/`, skipping any path that would land outside that folder. If no bundle is there, files are saved flat, and any duplicate name is saved as `name~2.ext` instead of being overwritten.
 

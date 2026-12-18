@@ -14,6 +14,11 @@ allowed_hosts = []              # hosts the sandbox AND web tools may reach unde
 [session]
 budget_usd_cents = 500          # hard cap per run, in CENTS: 500 = $5.00 (workflow runs included)
 title_prefix = "harness"
+# After downloading, run the agents' pytest suites (any tests/ folder) on THIS machine, to catch
+# Windows-only problems the Linux sandbox can't show. This executes agent-written code outside
+# the sandbox with your user's rights: set false (or pass --no-local-tests) if a task feeds the
+# agents untrusted content such as web pages or other people's files.
+local_tests = true
 
 # ---------------------------------------------------------------------------
 # Shared text. Any agent's system prompt can include it with {{platform_rules}};

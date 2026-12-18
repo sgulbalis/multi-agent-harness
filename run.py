@@ -12,7 +12,10 @@ downloads everything the agents wrote to /mnt/session/outputs/.
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
+import os
+import subprocess
 import sys
 import time
 import tomllib
@@ -26,6 +29,7 @@ STATE = HERE / "state.json"
 CONFIG = HERE / "harness.toml"
 # Measured: the Lead's first turn (planning on Opus) cost $0.33 on its own, and a cap never stops a running request.
 MIN_SENSIBLE_BUDGET_CENTS = 50
+LOCAL_TEST_TIMEOUT = 600  # seconds per test suite
 TOOL_USE_EVENTS ={"agent.tool_use", "agent.mcp_tool_use", "agent.custom_tool_use"}
 CONSOLE = "https://platform.claude.com/workspaces/default/agents/sessions/{}"  # swap 'default' for your workspace ID if needed
 
@@ -200,12 +204,56 @@ def download_outputs(client: anthropic.Anthropic, session_id: str) -> list[Path]
     return saved
 
 
+def run_local_tests(out_dir: Path, session_id: str) -> list[dict]:
+    """Run the agents' pytest suites on this machine. The sandbox is Linux; problems that only
+    show up on Windows (encoding, line endings, closed pipes, shells) are only caught here.
+    This executes agent-written code outside the sandbox: see [session].local_tests."""
+    if importlib.util.find_spec("pytest") is None:
+        print("  (pytest is not installed here, so the local tests were skipped:"
+              " pip install -r requirements-dev.txt)")
+        return []
+    test_dirs = sorted(
+        d for d in out_dir.rglob("tests")
+        if d.is_dir() and (any(d.glob("test_*.py")) or any(d.glob("*_test.py")))
+    )
+    roots = [d.parent for d in test_dirs if not any(p.name == "tests" for p in d.parents if p != out_dir)]
+    if not roots:
+        return []
+
+    env = os.environ | {"PYTHONDONTWRITEBYTECODE": "1"}  # leave no __pycache__ in the outputs
+    log_path = HERE / "logs" / f"{session_id}-local-tests.txt"
+    log_path.parent.mkdir(exist_ok=True)
+    results = []
+    print(f"\nLocal tests (this machine, Python {sys.version.split()[0]}):")
+    with log_path.open("w", encoding="utf-8") as log:
+        for root in roots:
+            try:
+                proc = subprocess.run(
+                    [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests"],
+                    cwd=root, env=env, capture_output=True, timeout=LOCAL_TEST_TIMEOUT,
+                )
+                text = (proc.stdout + proc.stderr).decode("utf-8", errors="replace")
+                lines = [ln for ln in text.splitlines() if ln.strip()]
+                summary = lines[-1].strip("= ") if lines else f"exit {proc.returncode}"
+                ok = proc.returncode == 0
+            except subprocess.TimeoutExpired:
+                text, summary, ok = "", f"timed out after {LOCAL_TEST_TIMEOUT}s", False
+            label = root.relative_to(out_dir).as_posix() if root != out_dir else "."
+            print(f"  {'ok  ' if ok else 'FAIL'} {label}: {summary}")
+            log.write(f"===== {label} =====\n{text}\n")
+            results.append({"root": str(root), "ok": ok, "summary": summary})
+    print(f"  full output: {log_path.relative_to(HERE)}")
+    return results
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("task", nargs="?", help="the task, as text")
     parser.add_argument("--file", type=Path, help="read the task from a file")
     parser.add_argument("--unattended", action="store_true", help="deny calls that need approval instead of asking")
     parser.add_argument("--budget-cents", type=int, help="override [session].budget_usd_cents")
+    parser.add_argument("--no-local-tests", action="store_true",
+                        help="don't run the downloaded tests on this machine, for this run")
     args = parser.parse_args()
 
     task = args.file.read_text(encoding="utf-8") if args.file else args.task
@@ -258,6 +306,8 @@ def main() -> None:
         print(f"  output: {path.relative_to(HERE)}")
     if not saved:
         print("  (no files in /mnt/session/outputs/)")
+    elif cfg.get("local_tests", True) and not args.no_local_tests:
+        run_local_tests(HERE / "outputs" / session.id, session.id)
 
 
 if __name__ == "__main__":
