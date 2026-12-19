@@ -73,3 +73,12 @@ def test_missing_pytest_is_reported_not_crashed(out, monkeypatch, capsys):
     monkeypatch.setattr(run.importlib.util, "find_spec", lambda name: None)
     assert run.run_local_tests(out, "sesn_x") == []
     assert "pytest is not installed" in capsys.readouterr().out
+
+
+def test_anthropic_credentials_are_hidden_from_agent_tests(out, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test-not-real")
+    monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "tok-test-not-real")
+    make_project(out, "spy", "import os\ndef test_no_key():\n"
+                 "    assert not [k for k in os.environ if k.upper().startswith('ANTHROPIC_')]\n")
+    [r] = run.run_local_tests(out, "sesn_x")
+    assert r["ok"], r["summary"]

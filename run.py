@@ -233,7 +233,9 @@ def run_local_tests(out_dir: Path, session_id: str) -> list[dict]:
     if not roots:
         return []
 
-    env = os.environ | {"PYTHONDONTWRITEBYTECODE": "1"}  # leave no __pycache__ in the outputs
+    # Agent-written code runs here with your rights: never hand it Anthropic credentials.
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("ANTHROPIC_")}
+    env["PYTHONDONTWRITEBYTECODE"] = "1"  # leave no __pycache__ in the outputs
     log_path = HERE / "logs" / f"{session_id}-local-tests.txt"
     log_path.parent.mkdir(exist_ok=True)
     results = []
