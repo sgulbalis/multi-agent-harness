@@ -31,6 +31,10 @@ CONFIG = HERE / "harness.toml"
 MIN_SENSIBLE_BUDGET_CENTS = 50
 LOCAL_TEST_TIMEOUT = 600  # seconds per test suite
 MAX_FEEDBACK_CHARS = 6000  # per failing suite, sent back to the Lead in a fix round
+MAX_ATTACH_FILES = 500  # the Managed Agents limit of mounted files per session
+SKIP_DIRS = {"__pycache__", "node_modules", "venv"}  # plus any name starting with "." (.git, .venv, .env)
+UPLOADS = "/mnt/session/uploads"
+MAX_LISTED_ATTACHMENTS = 50
 TOOL_USE_EVENTS ={"agent.tool_use", "agent.mcp_tool_use", "agent.custom_tool_use"}
 CONSOLE = "https://platform.claude.com/workspaces/default/agents/sessions/{}"  # swap 'default' for your workspace ID if needed
 
@@ -148,6 +152,59 @@ class Runner:
                     raise
                 print(f"  (stream error {error.status_code}; reconnecting)")
             time.sleep(1)
+
+
+def collect_attachments(paths: list[Path]) -> list[tuple[Path, str]]:
+    """Map each --attach path to (local file, mount path). A file mounts as /<name>; a folder
+    as /<folder>/<relative path>, skipping hidden and cache folders. Stops on any problem
+    before anything is uploaded."""
+    items: list[tuple[Path, str]] = []
+    for path in paths:
+        if not path.exists():
+            sys.exit(f"--attach: {path} not found.")
+        if path.is_file():
+            items.append((path, f"/{path.name}"))
+            continue
+        for file in sorted(p for p in path.rglob("*") if p.is_file()):
+            rel = file.relative_to(path)
+            if any(part.startswith(".") or part in SKIP_DIRS for part in rel.parts):
+                continue
+            items.append((file, f"/{path.name}/{rel.as_posix()}"))
+    mounts = [m for _, m in items]
+    if len(set(mounts)) != len(mounts):
+        dup = next(m for m in mounts if mounts.count(m) > 1)
+        sys.exit(f"--attach: two files would mount at the same name, {dup}. Rename one or attach its folder.")
+    if len(items) > MAX_ATTACH_FILES:
+        sys.exit(f"--attach: {len(items)} files; a session takes at most {MAX_ATTACH_FILES}.")
+    return items
+
+
+def upload_attachments(client: anthropic.Anthropic, items: list[tuple[Path, str]]) -> tuple[list[dict], list[str]]:
+    """Upload each file and return the session's read-only file resources and the uploaded ids."""
+    resources, ids = [], []
+    for path, mount in items:
+        uploaded = client.files.upload(file=path)
+        ids.append(uploaded.id)
+        resources.append({"type": "file", "file_id": uploaded.id, "mount_path": mount})
+    return resources, ids
+
+
+def attachment_note(items: list[tuple[Path, str]]) -> str:
+    """Added to the task, so the agents know the files exist and where."""
+    lines = [f"- {UPLOADS}{m}" for _, m in items[:MAX_LISTED_ATTACHMENTS]]
+    if len(items) > MAX_LISTED_ATTACHMENTS:
+        lines.append(f"- ... and {len(items) - MAX_LISTED_ATTACHMENTS} more under {UPLOADS}")
+    return (f"\n\nAttached files (read-only copies, under {UPLOADS}). Use them as your sources "
+            "and cite the file path for every claim you take from them:\n" + "\n".join(lines))
+
+
+def delete_uploads(client: anthropic.Anthropic, ids: list[str]) -> None:
+    """The session keeps its own copies; the uploaded originals would otherwise stay in storage."""
+    for file_id in ids:
+        try:
+            client.files.delete(file_id)
+        except anthropic.APIError as error:
+            print(f"  (could not delete uploaded file {file_id}: {error})")
 
 
 def unpack_bundle(bundle: Path, out_dir: Path) -> list[Path]:
@@ -305,6 +362,9 @@ def main() -> None:
                         help="don't run the downloaded tests on this machine, for this run")
     parser.add_argument("--fix-rounds", type=int, metavar="N",
                         help="override [session].fix_rounds: times failing local tests go back to the Lead (0 = never)")
+    parser.add_argument("--attach", type=Path, action="append", default=[], metavar="PATH",
+                        help="upload a file or folder and mount it read-only for the agents (repeatable); "
+                             "this sends its contents to Anthropic")
     args = parser.parse_args()
 
     task = args.file.read_text(encoding="utf-8") if args.file else args.task
@@ -321,14 +381,29 @@ def main() -> None:
               f"request, and the request that crosses it always finishes: the Lead's first turn alone "
               f"costs about $0.30-0.40. Use at least {MIN_SENSIBLE_BUDGET_CENTS} cents for real work.\n")
     lead = state["agents"][state["lead"]]
+    attachments = collect_attachments(args.attach)  # checked before anything is uploaded or spent
 
     client = anthropic.Anthropic()
+    resources, uploaded = [], []
+    if attachments:
+        size_kb = sum(p.stat().st_size for p, _ in attachments) / 1024
+        print(f"Uploading {len(attachments)} attached file(s), {size_kb:,.0f} KB, to Anthropic...")
+        resources, uploaded = upload_attachments(client, attachments)
+        task += attachment_note(attachments)
+    try:
+        run_session(client, args, cfg, state, lead, task, budget, resources)
+    finally:
+        delete_uploads(client, uploaded)
+
+
+def run_session(client, args, cfg, state, lead, task: str, budget: int, resources: list[dict]) -> None:
     session = client.beta.sessions.create(
         agent={"type": "agent", "id": lead["id"], "version": lead["version"]},
         environment_id=state["environment_id"],
         title=f"{cfg.get('title_prefix', 'harness')}: {short(task, 60)}",
         async_tools={"type": "enabled"},
         budget={"type": "limit", "max_list_cost": {"amount": str(budget), "currency": "USD"}},
+        **({"resources": resources} if resources else {}),
     )
     print(f"Session {session.id}  (budget ${budget / 100:.2f})")
     print(f"Trace:  {CONSOLE.format(session.id)}\n")

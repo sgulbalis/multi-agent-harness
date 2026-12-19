@@ -42,7 +42,13 @@ python provision.py
 python run.py "Write three small Python utilities (slugify, parse_duration, chunk_list) with pytest tests, have each one reviewed, fix what the review finds, and put the code plus a SUMMARY.md in /mnt/session/outputs/"
 ```
 
-Useful flags: `--file task.md`, `--budget-cents 1000`, `--unattended` (denies every call that needs approval instead of asking you), `--no-local-tests` and `--fix-rounds N` (see below).
+Useful flags: `--file task.md`, `--budget-cents 1000`, `--unattended` (denies every call that needs approval instead of asking you), `--no-local-tests`, `--fix-rounds N` and `--attach PATH` (see below).
+
+**Attaching your files.** `--attach PATH` uploads a file or a whole folder and mounts it read-only for the agents under `/mnt/session/uploads/` (`--attach pack.json` → `/mnt/session/uploads/pack.json`; `--attach notes` → `/mnt/session/uploads/notes/...`, folders kept). Repeat it for more paths. Hidden files and folders (`.git`, `.env`, `.venv`) and `__pycache__`, `node_modules` and `venv` are skipped, and a session takes at most 500 files. `run.py` adds the list of attached paths to the task, with an instruction to cite the file path for every claim taken from them, and deletes the uploaded originals when it finishes (the session keeps its own copies). **Attaching sends the contents to Anthropic**, where they stay with the session until it is deleted: keep sensitive material out.
+
+```
+python run.py --attach pack.json "Check every card in pack.json for a missing source reference and list what is missing."
+```
 
 **Local tests after each run.** The agents test in a Linux sandbox, but you run the results on Windows. So after downloading, `run.py` finds every `tests/` folder in the outputs, runs pytest there on this machine, and prints one line per project (`ok` or `FAIL`, with pytest's summary). The full output goes to `logs/<session>-local-tests.txt`. This step needs pytest (`pip install -r requirements-dev.txt`) and leaves no cache folders in the outputs. **It runs agent-written code outside the sandbox, with your user's rights:** for tasks that feed the agents untrusted content (web pages, other people's files), pass `--no-local-tests` or set `local_tests = false` in `harness.toml`.
 
