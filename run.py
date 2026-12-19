@@ -58,13 +58,15 @@ class Runner:
         self.seen: set[str] = set()
         self.answered: set[str] = set()
         self.open_runs: set[str] = set()
+        self.thread_names: dict[str, str] = {}  # session_thread_id -> agent name, for approval prompts
         self.outcome: str | None = None  # "done" | "budget_reached" | "retries_exhausted" | "terminated"
 
     # -- human-in-the-loop -------------------------------------------------
     def decide(self, event) -> None:
         if event.id in self.answered:
             return
-        who = getattr(event, "session_thread_id", None) or "lead"
+        thread = getattr(event, "session_thread_id", None)
+        who = self.thread_names.get(thread, thread) if thread else "lead"
         print(f"\n  ⚠ APPROVAL NEEDED  [{who}] {event.name}: {short(json.dumps(event.input), 500)}")
         if self.unattended:
             allow = False
@@ -93,6 +95,7 @@ class Runner:
             case "agent.message":
                 print(f"\n[lead] {text_of(event.content)}")
             case "session.thread_created":
+                self.thread_names[event.session_thread_id] = event.agent_name
                 print(f"  + thread {event.agent_name}")
             case "agent.thread_message_sent":
                 print(f"  → {event.to_agent_name}: {short(text_of(event.content))}")
