@@ -22,6 +22,11 @@ HERE = Path(__file__).parent
 CONFIG = HERE / "harness.toml"
 STATE = HERE / "state.json"
 TOOL_NAMES = {"bash", "read", "write", "edit", "glob", "grep", "web_fetch", "web_search"}
+# Per-tool settings that harness.toml may set under [<agent>.tool_settings.<tool>].
+TOOL_SETTINGS = {
+    "web_search": {"allowed_domains", "blocked_domains", "user_location"},
+    "web_fetch": {"allowed_domains", "blocked_domains", "max_content_tokens"},
+}
 
 
 def load_state() -> dict:
@@ -32,17 +37,55 @@ def save_state(state: dict) -> None:
     STATE.write_text(json.dumps(state, indent=2))
 
 
-def toolset(enabled: list[str]) -> list[dict]:
+def toolset(enabled: list[str], settings: dict | None = None) -> list[dict]:
     unknown = set(enabled) - TOOL_NAMES
     if unknown:
         sys.exit(f"Unknown tool name(s) in harness.toml: {sorted(unknown)}")
+    settings = settings or {}
+    for tool, values in settings.items():
+        if tool not in enabled:
+            sys.exit(f"tool_settings.{tool} is set, but {tool} is not in its tools list.")
+        bad = set(values) - TOOL_SETTINGS.get(tool, set())
+        if bad:
+            sys.exit(f"Unknown setting(s) for {tool} in harness.toml: {sorted(bad)}")
     return [{
         "type": "agent_toolset_20260401",
         # Everything off unless listed; the server evaluates each call ("auto")
         # and may pause one for a human decision, which run.py asks you about.
         "default_config": {"enabled": False, "permission_policy": {"type": "auto"}},
-        "configs": [{"name": n, "enabled": True} for n in enabled],
+        "configs": [{"name": n, "enabled": True, **settings.get(n, {})} for n in enabled],
     }]
+
+
+def networking_config(env_cfg: dict) -> dict:
+    networking: dict = {"type": env_cfg.get("networking", "limited")}
+    if networking["type"] == "limited":
+        networking |= {
+            "allow_package_managers": env_cfg.get("allow_package_managers", False),
+            "allowed_hosts": env_cfg.get("allowed_hosts", []),
+        }
+    return networking
+
+
+def host_covers(host: str, domain: str) -> bool:
+    """An allowed_hosts entry matches one exact host, or every subdomain when it starts with *."""
+    if host.startswith("*."):
+        return domain.endswith(host[1:])
+    return domain == host
+
+
+def check_web_hosts(agents: list[dict], env_cfg: dict) -> None:
+    """Under limited networking, the API refuses to start a session if a web tool's allowed_domains
+    names a host outside the environment's allowed_hosts. Catch that here, with a clear message."""
+    if env_cfg.get("networking", "limited") != "limited":
+        return
+    hosts = env_cfg.get("allowed_hosts", [])
+    for agent in agents:
+        for tool, values in agent.get("tool_settings", {}).items():
+            for domain in values.get("allowed_domains", []):
+                if not any(host_covers(h, domain) for h in hosts):
+                    sys.exit(f"{agent['name']}: {tool} allows {domain}, but [environment].allowed_hosts "
+                             f"does not cover it. Add \"{domain}\" to allowed_hosts.")
 
 
 def fill_shared(text: str, shared: dict) -> str:
@@ -61,7 +104,7 @@ def agent_payload(spec: dict, shared: dict) -> dict:
         "description": spec["description"].strip(),
         "model": {"id": spec["model"], "effort": spec.get("effort", "high")},
         "system": fill_shared(spec["system"].strip(), shared),
-        "tools": toolset(spec.get("tools", [])),
+        "tools": toolset(spec.get("tools", []), spec.get("tool_settings")),
     }
 
 
@@ -113,6 +156,8 @@ def main() -> None:
         sys.exit("Agent names must be unique and must not be 'self'.")
     if len(workers) > 19:
         sys.exit("At most 19 workers (the roster holds 20 entries including the lead's 'self').")
+    env_cfg = cfg["environment"]
+    check_web_hosts([*workers, lead], env_cfg)
 
     if args.dry_run:
         for w in workers:
@@ -123,14 +168,8 @@ def main() -> None:
     client = anthropic.Anthropic()
     state = load_state()
 
-    env_cfg = cfg["environment"]
+    networking = networking_config(env_cfg)
     if "environment_id" not in state:
-        networking: dict = {"type": env_cfg.get("networking", "limited")}
-        if networking["type"] == "limited":
-            networking |= {
-                "allow_package_managers": env_cfg.get("allow_package_managers", False),
-                "allowed_hosts": env_cfg.get("allowed_hosts", []),
-            }
         env = client.beta.environments.create(
             name=env_cfg["name"], config={"type": "cloud", "networking": networking}
         )
@@ -138,8 +177,13 @@ def main() -> None:
         save_state(state)
         print(f"  created  environment          {env.id}")
     else:
-        print(f"  reusing  environment          {state['environment_id']}"
-              "  (delete environment_id from state.json to recreate after editing [environment])")
+        env_id = state["environment_id"]
+        current = client.beta.environments.retrieve(env_id).config.networking.model_dump()
+        if any(current.get(k) != v for k, v in networking.items()):
+            client.beta.environments.update(env_id, config={"type": "cloud", "networking": networking})
+            print(f"  updated  environment          {env_id}  (networking)")
+        else:
+            print(f"  reusing  environment          {env_id}")
 
     # Workers first: the lead's roster references their IDs.
     worker_ids = [upsert_agent(client, state, agent_payload(w, shared)) for w in workers]

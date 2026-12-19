@@ -7,6 +7,7 @@ An orchestrator + workers skeleton. A **Lead** (Claude Opus 5.5) plans the task,
                                                 │  IDs in state.json
  your task ──run.py──► Session (budget cap) ──► Lead ──┬─► Builder  (Sonnet 5.5)  ×N in parallel
                                                        ├─► Reviewer (Haiku 5.5)   ×N
+                                                       ├─► Researcher (Sonnet 5.5, web: 3 sites only)
                                                        ├─► copy of Lead (big sub-analyses)
                                                        └─► workflow run (dozens+ of pieces)
                        ◄── streamed events, approvals, /mnt/session/outputs/ ──┘
@@ -70,7 +71,7 @@ python -m pytest tests
 ## Customising
 
 - **Add a specialist:** add another `[[workers]]` block (name, description, model, effort, tools, system), then re-run `provision.py`. The Lead picks workers by their **name and description**, so write those for the Lead to read.
-- **Web access:** add `web_search` / `web_fetch` to an agent's `tools`, and list the sites in `[environment].allowed_hosts`. Under `limited` networking the web tools reach only those hosts. Changing `[environment]` requires deleting `environment_id` from `state.json` and running `provision.py` again.
+- **Web access:** only the **Researcher** has web tools (`web_search`, `web_fetch`), restricted to `platform.claude.com`, `docs.python.org` and `pypi.org` by `allowed_domains` under `[workers.tool_settings.<tool>]`. The Lead asks it when a task depends on current facts and passes on its cited answers, never raw pages. To change the sites, edit both tool lists **and** `[environment].allowed_hosts`: under `limited` networking every allowed domain must also be an allowed host (exact, or `*.example.com` for subdomains), and `provision.py` refuses a mismatch before calling the API. Note that `allowed_hosts` opens the whole sandbox to those hosts, not only the web tools. `provision.py` now updates the environment's networking in place when `[environment]` changes.
 - **Change the delegation style:** edit the Lead's `system` prompt. That's where it learns what to delegate, to whom, and what to keep for itself.
 - **Shared rules:** text that several agents need (today, the Windows rules for UTF-8, `\n` line endings and closed pipes) lives once in `[shared]`. Any `system` prompt includes it with a placeholder like `{{platform_rules}}`, which `provision.py` fills in. An unknown placeholder stops provisioning with an error.
 
