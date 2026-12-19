@@ -17,7 +17,7 @@ An orchestrator + workers skeleton. A **Lead** (Claude Opus 5.5) plans the task,
 |---|---|
 | `harness.toml` | Everything you'd tune: models, effort, prompts, tools for each agent, workers, network, budget |
 | `provision.py` | Control plane. Creates or updates the environment and agents, and writes `state.json`. Run it after each config edit, **not** per task. |
-| `run.py` | Data plane. Runs one task as one budgeted session. Streams progress, asks you about risky calls, reconnects if the stream drops, logs every event to `logs/<session>.jsonl` and downloads the outputs to `outputs/<session>/`. |
+| `run.py` | Data plane. Runs one task as one budgeted session. Streams progress, asks you about risky calls, reconnects if the stream drops, logs every event to `logs/<session>.jsonl` (the live stream carries only the Lead's thread, so after each round it also fetches every other agent's thread, appends its events tagged `harness_agent`, and prints a per-agent tool summary with error codes such as `url_not_allowed`) and downloads the outputs to `outputs/<session>/`. |
 
 ## Setup
 

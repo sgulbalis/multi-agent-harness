@@ -15,6 +15,7 @@ import argparse
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -205,6 +206,52 @@ def delete_uploads(client: anthropic.Anthropic, ids: list[str]) -> None:
             client.files.delete(file_id)
         except anthropic.APIError as error:
             print(f"  (could not delete uploaded file {file_id}: {error})")
+
+
+def log_thread_events(client, session_id: str, log, seen: set) -> list[tuple[str, object]]:
+    """The session stream carries only the Lead's thread. Fetch every agent's thread and append the
+    events not logged yet, tagged with the agent's name, so the local log holds the whole team."""
+    new = []
+    for thread in client.beta.sessions.threads.list(session_id):
+        name = thread.agent.name
+        for event in client.beta.sessions.threads.events.list(thread.id, session_id=session_id):
+            if event.id in seen:
+                continue
+            seen.add(event.id)
+            log.write(json.dumps({**event.to_dict(), "harness_agent": name}, default=str) + "\n")
+            new.append((name, event))
+    log.flush()
+    return new
+
+
+def tool_summary(items: list[tuple[str, object]]) -> list[str]:
+    """One line per agent: each tool's call count, and the error codes its failed calls returned."""
+    tool_of, calls, errors = {}, {}, {}
+    for agent, event in items:
+        if event.type in TOOL_USE_EVENTS:
+            tool_of[event.id] = event.name
+            calls.setdefault(agent, {}).setdefault(event.name, 0)
+            calls[agent][event.name] += 1
+        elif event.type == "agent.tool_result" and getattr(event, "is_error", False):
+            text = " ".join(str(c.get("text", "")) if isinstance(c, dict) else str(getattr(c, "text", ""))
+                            for c in (event.content or []))
+            code = (re.search(r"error:\s*([a-z_]+)", text) or [None, "error"])[1]
+            tool = tool_of.get(event.tool_use_id, "?")
+            errors.setdefault(agent, {}).setdefault(tool, {}).setdefault(code, 0)
+            errors[agent][tool][code] += 1
+    lines = []
+    for agent, tools in calls.items():
+        parts = []
+        for tool in sorted(tools):
+            part = f"{tool} \u00d7{tools[tool]}"
+            codes = errors.get(agent, {}).get(tool, {})
+            if codes:
+                n = sum(codes.values())
+                listed = ", ".join(f"{c} \u00d7{codes[c]}" for c in sorted(codes))
+                part += f" ({n} error{'s' if n > 1 else ''}: {listed})"
+            parts.append(part)
+        lines.append(f"{agent}: " + ", ".join(parts))
+    return lines
 
 
 def unpack_bundle(bundle: Path, out_dir: Path) -> list[Path]:
@@ -430,6 +477,14 @@ def run_session(client, args, cfg, state, lead, task: str, budget: int, resource
                   " (or sessions.update) to resume it.")
         elif runner.outcome == "retries_exhausted":
             print("The agent gave up after repeated errors. Check the trace link above.")
+        try:
+            summary = tool_summary(log_thread_events(client, session.id, runner.log, runner.seen))
+        except anthropic.APIError as error:
+            summary = [f"(could not read the agents' threads: {error})"]
+        if summary:
+            print("Tool calls by agent (all threads, saved to the log):")
+            for line in summary:
+                print(f"  {line}")
         saved = download_outputs(client, session.id, out_dir, seen_bundles)
         for path in saved:
             print(f"  output: {path.relative_to(HERE)}")
