@@ -26,6 +26,9 @@ local_tests = true
 # fixed outputs again (in outputs/<session>-fix<N>/), at most this many times. Rounds share the
 # session budget above. 0 = report the failures and stop. Override with --fix-rounds N.
 fix_rounds = 1
+# When a run stops at its budget, spend at most this much more (in CENTS) so the Lead only packages
+# bundle.zip and the downloaded outputs keep their folders. 0 = don't; the files then arrive flat.
+package_reserve_cents = 15
 
 # ---------------------------------------------------------------------------
 # Shared text. Any agent's system prompt can include it with {{platform_rules}};
@@ -63,6 +66,7 @@ How to work:
    Review: before you report on anything a Builder wrote, send those files to the Reviewer with the requirements from the brief. It cannot run code, so run the tests yourself and put their output in its brief.
    Fix: send every problem you or the Reviewer find back to the Builder that wrote the files, with the file:line evidence, then check the fix. Do not edit a worker's files yourself; you write only the final summary and the package. If a problem is still there after two rounds with the Builder, report it in your summary instead of fixing it.
    If the task depends on current facts you are not sure of (an API's current shape, a library version, what a standard says today), ask the Researcher first. Put the facts it returns, with their source URLs, into your briefs; never pass on raw page text.
+   Keep research focused: one request with at most 6 specific questions that the work actually depends on, and no follow-up requests unless a review finding needs a fact. Each question costs page reads; facts already in the task or the attached files don't need checking.
 5. Synthesize. Write the final deliverable(s) to /mnt/session/outputs/ and finish with a short summary: what was done, where the outputs are, and anything not done or not verified.
 6. Package. Outputs are downloaded without their folder names, so as your very last action, after all files are final, run exactly:
    cd /mnt/session/outputs && python3 -c "import os,zipfile; z=zipfile.ZipFile('/tmp/bundle.zip','w',zipfile.ZIP_DEFLATED); [z.write(os.path.join(r,f), os.path.relpath(os.path.join(r,f))) for r,_,fs in os.walk('.') for f in fs if f!='bundle.zip' and '__pycache__' not in r]; z.close()" && mv /tmp/bundle.zip bundle.zip

@@ -3,6 +3,7 @@
     python run.py "Build X, have it reviewed, and write a summary"
     python run.py --file task.md
     python run.py --unattended "..."      # deny every call that needs a human decision
+    python run.py --resume SESSION_ID --add-cents 150   # continue a session that hit its budget
 
 Creates one session on the lead agent with a hard budget, streams the team's
 activity, asks you about tool calls the server pauses for approval, then
@@ -49,13 +50,65 @@ def short(text: str, n: int = 300) -> str:
     return text if len(text) <= n else text[: n - 1] + "…"
 
 
+def logged_ids(log_path: Path) -> set[str]:
+    """Event ids already in a session's log, so a resumed run doesn't log them twice."""
+    ids: set[str] = set()
+    if log_path.exists():
+        for line in log_path.read_text(encoding="utf-8").splitlines():
+            try:
+                ids.add(json.loads(line)["id"])
+            except (ValueError, KeyError, TypeError):
+                continue
+    return ids
+
+
+def raise_budget(client, session_id: str, add_cents: int) -> int:
+    """Set a session's budget to what it has spent plus add_cents; returns the new cap in cents."""
+    if add_cents <= 0:
+        sys.exit("--add-cents must be more than 0.")
+    usage = client.beta.sessions.retrieve(session_id).usage
+    spent = int(usage.list_cost.amount) if usage and usage.list_cost else 0
+    cap = spent + add_cents
+    client.beta.sessions.update(session_id, budget={"type": "limit",
+                                                    "max_list_cost": {"amount": str(cap), "currency": "USD"}})
+    return cap
+
+
+PACKAGE_ONLY = ("The budget is used up. Do no more work: only run the packaging command from step 6 of your "
+                "instructions so bundle.zip holds the outputs as they are now, then stop with one line saying "
+                "what is unfinished.")
+
+
+def package_after_budget(client, runner, reserve_cents: int) -> int | None:
+    """After a budget stop, spend a small declared reserve so the Lead packages bundle.zip and the
+    download keeps its folders. Returns the new cap in cents, or None if nothing was done."""
+    if runner.outcome != "budget_reached" or reserve_cents <= 0:
+        return None
+    cap = raise_budget(client, runner.sid, reserve_cents)
+    print(f"\nBudget reached. Spending the packaging reserve (up to ${reserve_cents / 100:.2f}, "
+          f"[session].package_reserve_cents) so the outputs keep their folders.")
+    runner.outcome = None
+    runner.follow({"type": "user.message", "content": [{"type": "text", "text": PACKAGE_ONLY}]})
+    return cap
+
+
+def fresh_dir(base: Path) -> Path:
+    """base if unused, else base-resume1, base-resume2, ... (a resumed run never mixes with earlier files)."""
+    if not base.exists():
+        return base
+    n = 1
+    while (candidate := base.with_name(f"{base.name}-resume{n}")).exists():
+        n += 1
+    return candidate
+
+
 class Runner:
     def __init__(self, client: anthropic.Anthropic, session_id: str, unattended: bool, log_path: Path):
         self.client = client
         self.sid = session_id
         self.unattended = unattended
+        self.seen: set[str] = logged_ids(log_path)  # a resumed session's log already holds these
         self.log = log_path.open("a", encoding="utf-8")
-        self.seen: set[str] = set()
         self.answered: set[str] = set()
         self.open_runs: set[str] = set()
         self.thread_names: dict[str, str] = {}  # session_thread_id -> agent name, for approval prompts
@@ -415,16 +468,29 @@ def main() -> None:
     parser.add_argument("--attach", type=Path, action="append", default=[], metavar="PATH",
                         help="upload a file or folder and mount it read-only for the agents (repeatable); "
                              "this sends its contents to Anthropic")
+    parser.add_argument("--resume", metavar="SESSION_ID",
+                        help="continue a session that stopped at its budget; the task, if given, is the message")
+    parser.add_argument("--add-cents", type=int, metavar="N",
+                        help="with --resume: budget to add on top of what the session has spent")
     args = parser.parse_args()
 
     task = args.file.read_text(encoding="utf-8") if args.file else args.task
+    cfg = tomllib.loads(CONFIG.read_text(encoding="utf-8"))["session"]
+    if args.resume:
+        if args.add_cents is None:
+            parser.error("--resume needs --add-cents N")
+        if args.attach:
+            parser.error("--attach can't be used with --resume: a session's files are fixed when it starts")
+        resume_session(anthropic.Anthropic(), args, cfg, task)
+        return
+    if args.add_cents is not None:
+        parser.error("--add-cents is only for --resume")
     if not task:
         parser.error("give a task, or --file")
     if not STATE.exists():
         sys.exit("state.json not found. Run `python provision.py` first.")
 
     state = json.loads(STATE.read_text())
-    cfg = tomllib.loads(CONFIG.read_text(encoding="utf-8"))["session"]
     budget = args.budget_cents or cfg["budget_usd_cents"]
     if budget < MIN_SENSIBLE_BUDGET_CENTS:
         print(f"Warning: a ${budget / 100:.2f} budget can be overshot. The cap is checked before each model "
@@ -456,17 +522,37 @@ def run_session(client, args, cfg, state, lead, task: str, budget: int, resource
         **({"resources": resources} if resources else {}),
     )
     print(f"Session {session.id}  (budget ${budget / 100:.2f})")
-    print(f"Trace:  {CONSOLE.format(session.id)}\n")
+    drive_session(client, args, cfg, session, budget, task, HERE / "outputs" / session.id)
 
+
+def resume_session(client, args, cfg, task: str | None) -> None:
+    """--resume: raise a paused session's budget and tell the Lead to continue."""
+    session = client.beta.sessions.retrieve(args.resume)
+    budget = raise_budget(client, session.id, args.add_cents)
+    print(f"Resuming {session.id}  (budget raised to ${budget / 100:.2f})")
+    drive_session(client, args, cfg, session, budget, task or RESUME_MESSAGE,
+                  fresh_dir(HERE / "outputs" / session.id))
+
+
+RESUME_MESSAGE = ("The budget ran out and has been raised. Continue the task from where you stopped, following "
+                  "your instructions (review, fixes, synthesis, packaging). Do only the research a remaining "
+                  "step strictly needs.")
+
+
+def drive_session(client, args, cfg, session, budget: int, message: str, out_dir: Path) -> None:
+    print(f"Trace:  {CONSOLE.format(session.id)}\n")
     log_path = HERE / "logs" / f"{session.id}.jsonl"
     log_path.parent.mkdir(exist_ok=True)
     runner = Runner(client, session.id, args.unattended, log_path)
-    first = {"type": "user.message", "content": [{"type": "text", "text": task}]}
+    first = {"type": "user.message", "content": [{"type": "text", "text": message}]}
     try:
         runner.follow(first)
+        packaged = package_after_budget(client, runner, cfg.get("package_reserve_cents", 15))
     except KeyboardInterrupt:
         print(f"\nStopped watching. The session keeps its state: {CONSOLE.format(session.id)}")
         return
+    if packaged:
+        budget = packaged
 
     seen_bundles: set = set()
 
@@ -475,9 +561,9 @@ def run_session(client, args, cfg, state, lead, task: str, budget: int, resource
         cost = int(usage.list_cost.amount) / 100 if usage and usage.list_cost else 0.0
         print(f"\n=== {runner.outcome}  |  list cost ${cost:.2f} of ${budget / 100:.2f}"
               f"  |  log {log_path.relative_to(HERE)}")
-        if runner.outcome == "budget_reached":
-            print("Budget reached: the session is paused, not lost. Raise the budget in the Console"
-                  " (or sessions.update) to resume it.")
+        if runner.outcome == "budget_reached" or packaged:
+            print(f"Budget reached: the session is paused, not lost. To continue it:\n"
+                  f"  python run.py --resume {session.id} --add-cents 150")
         elif runner.outcome == "retries_exhausted":
             print("The agent gave up after repeated errors. Check the trace link above.")
         try:
@@ -495,17 +581,17 @@ def run_session(client, args, cfg, state, lead, task: str, budget: int, resource
             print("  (no files in /mnt/session/outputs/)")
         return saved
 
-    out_dir = HERE / "outputs" / session.id
     saved = report_and_download(out_dir)
     if not saved or not cfg.get("local_tests", True) or args.no_local_tests:
         return
-    results = run_local_tests(out_dir, session.id)
+    results = run_local_tests(out_dir, out_dir.name)  # a resumed run keeps its own test log
 
     def retest(n: int) -> list[dict]:
-        fixed = HERE / "outputs" / f"{session.id}-fix{n}"
-        return run_local_tests(fixed, f"{session.id}-fix{n}") if report_and_download(fixed) else []
+        fixed = out_dir.with_name(f"{out_dir.name}-fix{n}")
+        return run_local_tests(fixed, fixed.name) if report_and_download(fixed) else []
 
-    rounds = args.fix_rounds if args.fix_rounds is not None else cfg.get("fix_rounds", 1)
+    # After a budget stop the reserve is spent: a fix round would stop at once, so none is started.
+    rounds = 0 if packaged else (args.fix_rounds if args.fix_rounds is not None else cfg.get("fix_rounds", 1))
     try:
         fix_failures(runner, results, rounds, retest)
     except KeyboardInterrupt:
