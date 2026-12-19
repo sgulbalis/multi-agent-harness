@@ -68,6 +68,28 @@ pip install -r requirements-dev.txt
 python -m pytest tests
 ```
 
+## Cleaning up
+
+`cleanup.py` archives old harness sessions in the Console and removes old run folders from `outputs/`. It is a **dry run by default**: it lists what it would do, prints a one-line total and changes nothing. Add `--apply` to actually do it.
+
+- **Sessions:** it archives sessions whose title starts with `[session].title_prefix` from `harness.toml` followed by `": "` (today `harness: `), whose status is idle or terminated, and that were created more than `--older-than` days ago. A running (or rescheduling) session is never touched, and each session's status is checked again just before it is archived. Sessions are only ever **archived, never deleted**: archiving keeps their history.
+- **Outputs:** it removes folders directly inside `outputs/` (`outputs/<session_id>/` and `outputs/<session_id>-fix<N>/`) whose own modification time is more than `--older-than` days ago. Plain files in `outputs/`, symlinks and junctions are skipped. `logs/`, `state.json`, `harness.toml` and everything outside `outputs/` are never touched.
+
+Paths are taken from the folder `cleanup.py` is in, so you can run it from any directory. The sessions part needs `ANTHROPIC_API_KEY`, like `run.py`; `--outputs-only` does not.
+
+The dry runs below were checked on Windows 11 against a real account; `--apply` has not been run yet (untested):
+
+```powershell
+python cleanup.py                       # dry run: show what is older than 7 days
+python cleanup.py --apply               # archive those sessions and remove those folders
+python cleanup.py --older-than 30       # change the age cutoff (days; decimals allowed)
+python cleanup.py --sessions-only       # only the Console sessions
+python cleanup.py --outputs-only        # only the local outputs/ folders (no API key needed)
+python cleanup.py --outputs-only --older-than 14 --apply
+```
+
+With `--apply` it prints one line per action (`archived ...`, `removed ...`, `skipped ...`, `FAILED ...`) and then a total. A failed archive or removal does not stop the run: the failures are listed again at the end, and the exit status is 1. The exit status is 0 when everything worked and 2 for a usage error. Its tests are in `tests/test_cleanup.py` (offline, fake client).
+
 ## Customising
 
 - **Add a specialist:** add another `[[workers]]` block (name, description, model, effort, tools, system), then re-run `provision.py`. The Lead picks workers by their **name and description**, so write those for the Lead to read.
